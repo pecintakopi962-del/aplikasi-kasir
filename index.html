@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kasir Toko Sembako</title>
+  <link rel="manifest" href="manifest.json">
+  <script src="https://unpkg.com" type="text/javascript"></script>
+  <style>
+    * { box-sizing: border-box; font-family: sans-serif; }
+    body { margin: 0; padding: 15px; background: #f3f4f6; }
+    .card { background: white; padding: 15px; border-radius: 10px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); margin-bottom: 15px; }
+    input, button { width: 100%; padding: 12px; margin-top: 8px; border-radius: 6px; border: 1px solid #ccc; font-size: 16px; }
+    button { background: #2563eb; color: white; border: none; font-weight: bold; cursor: pointer; }
+    button.btn-green { background: #16a34a; }
+    button.btn-red { background: #dc2626; }
+    button.btn-gray { background: #4b5563; }
+    .hidden { display: none; }
+    .row { display: flex; gap: 8px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 14px; }
+    th, td { border-bottom: 1px solid #ddd; padding: 8px; text-align: left; }
+    #reader { width: 100%; margin-top: 10px; border-radius: 8px; overflow: hidden; }
+  </style>
+</head>
+<body>
+
+  <div id="loginSection" class="card">
+    <h2 style="text-align:center;">Login Kasir Sembako</h2>
+    <input type="password" id="pinInput" placeholder="Masukkan PIN (Default: 1234)" inputmode="numeric">
+    <button onclick="prosesLogin()">Masuk Aplikasi</button>
+  </div>
+
+  <div id="appSection" class="hidden">
+    <div class="row" style="margin-bottom: 10px;">
+      <button onclick="bukaTab('kasir')">🛒 Kasir</button>
+      <button class="btn-green" onclick="bukaTab('stok')">📦 Stok</button>
+      <button class="btn-gray" onclick="logout()">Keluar</button>
+    </div>
+
+    <div class="card">
+      <button id="btnScan" class="btn-green" onclick="toggleScanner()">📷 Buka Kamera Scan Barcode</button>
+      <div id="reader" class="hidden"></div>
+    </div>
+
+    <div id="tabKasir" class="card">
+      <h3>Transaksi Penjualan</h3>
+      <input type="text" id="scanKasirInput" placeholder="Ketik / Scan Barcode Barang" onchange="tambahKeKeranjang(this.value)">
+      <table>
+        <thead><tr><th>Barang</th><th>Qty</th><th>Subtotal</th><th>Aksi</th></tr></thead>
+        <tbody id="tabelKeranjang"></tbody>
+      </table>
+      <h3 id="totalBelanja">Total: Rp 0</h3>
+      <input type="number" id="uangBayar" placeholder="Uang Tunai Pembeli (Rp)" oninput="hitungKembalian()">
+      <p id="textKembalian" style="font-weight:bold; color:#16a34a;">Kembalian: Rp 0</p>
+      <div class="row">
+        <button class="btn-green" onclick="selesaiTransaksi(false)">Simpan Saja</button>
+        <button onclick="selesaiTransaksi(true)">🖨️ Print BT</button>
+      </div>
+    </div>
+
+    <div id="tabStok" class="card hidden">
+      <h3>Kelola &amp; Tambah Stok</h3>
+      <input type="text" id="stokBarcode" placeholder="Kode Barcode (Scan atau Ketik)">
+      <input type="text" id="stokNama" placeholder="Nama Barang (Misal: Beras 5kg)">
+      <input type="number" id="stokHarga" placeholder="Harga Jual (Rp)">
+      <input type="number" id="stokJumlah" placeholder="Jumlah Stok Masuk">
+      <button class="btn-green" onclick="simpanBarang()">+ Simpan / Tambah Stok</button>
+
+      <h4 style="margin-top:20px;">Daftar Stok Saat Ini</h4>
+      <table>
+        <thead><tr><th>Nama</th><th>Harga</th><th>Stok</th><th>Ubah</th></tr></thead>
+        <tbody id="tabelStok"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const PIN_KASIR = "1234";
+    let produkDB = JSON.parse(localStorage.getItem('sembako_db')) || {};
+    let keranjang = [];
+    let html5QrCode = null;
+    let modeAktif = 'kasir';
+    let bluetoothDevice = null;
+
+    if (sessionStorage.getItem('isLoggedIn') === 'true') {
+      document.getElementById('loginSection').classList.add('hidden');
+      document.getElementById('appSection').classList.remove('hidden');
+      renderStok();
+    }
+
+    function prosesLogin() {
+      const pin = document.getElementById('pinInput').value;
+      if (pin === PIN_KASIR) {
+        sessionStorage.setItem('isLoggedIn', 'true');
+        document.getElementById('loginSection').classList.add('hidden');
+        document.getElementById('appSection').classList.remove('hidden');
+        renderStok();
+      } else {
+        alert("PIN Salah!");
+      }
+    }
+
+    function logout() {
+      sessionStorage.removeItem('isLoggedIn');
+      location.reload();
+    }
+
+    function bukaTab(tab) {
+      modeAktif = tab;
+      document.getElementById('tabKasir').classList.toggle('hidden', tab !== 'kasir');
+      document.getElementById('tabStok').classList.toggle('hidden', tab !== 'stok');
+      if (tab === 'stok') renderStok();
+    }
+
+    function toggleScanner() {
+      const readerDiv = document.getElementById('reader');
+      if (!readerDiv.classList.contains('hidden')) {
+        html5QrCode.stop().then(() => readerDiv.classList.add('hidden'));
+        return;
+      }
+      readerDiv.classList.remove('hidden');
+      html5QrCode = new Html5Qrcode("reader");
+      html5QrCode.start(
+        { facingMode: "environment" },
+        { fps: 10, qrbox: { width: 250, height: 150 } },
+        (decodedText) => {
+          if (modeAktif === 'kasir') {
+            tambahKeKeranjang(decodedText);
+          } else {
+            document.getElementById('stokBarcode').value = decodedText;
+            if (produkDB[decodedText]) {
+              document.getElementById('stokNama').value = produkDB[decodedText].nama;
+              document.getElementById('stokHarga').value = produkDB[decodedText].harga;
+            }
+          }
+          html5QrCode.stop().then(() => readerDiv.classList.add('hidden'));
+        }
+      ).catch(err => alert("Gagal buka kamera: " + err));
+    }
+
+    function simpanBarang() {
+      const kode = document.getElementById('stokBarcode').value.trim();
+      const nama = document.getElementById('stokNama').value.trim();
+      const harga = parseInt(document.getElementById('stokHarga').value) || 0;
+      const qty = parseInt(document.getElementById('stokJumlah').value) || 0;
+
+      if (!kode || !nama) return alert("Barcode dan Nama Barang wajib diisi!");
+
+      if (produkDB[kode]) {
+        produkDB[kode].nama = nama;
+        produkDB[kode].harga = harga;
+        produkDB[kode].stok += qty;
+      } else {
+        produkDB[kode] = { nama, harga, stok: qty };
+      }
+
+      localStorage.setItem('sembako_db', JSON.stringify(produkDB));
+      document.getElementById('stokBarcode').value = '';
+      document.getElementById('stokNama').value = '';
+      document.getElementById('stokHarga').value = '';
+      document.getElementById('stokJumlah').value = '';
+      renderStok();
+      alert("Stok berhasil diperbarui!");
+    }
+
+    function ubahStokCepat(kode, perubahan) {
+      if (produkDB[kode]) {
+        produkDB[kode].stok += perubahan;
+        if (produkDB[kode].stok < 0) produkDB[kode].stok = 0;
+        localStorage.setItem('sembako_db', JSON.stringify(produkDB));
+        renderStok();
+      }
+    }
+
+    function renderStok() {
+      const tbody = document.getElementById('tabelStok');
+      tbody.innerHTML = '';
+      for (let kode in produkDB) {
+        const item = produkDB[kode];
+        tbody.innerHTML += `
+          <tr>
+            <td><b>${item.nama}</b><br><small>${kode}</small></td>
+            <td>Rp ${item.harga.toLocaleString()}</td>
+            <td><b>${item.stok}</b></td>
+            <td>
+              <button style="width:35px; padding:4px;" onclick="ubahStokCepat('${kode}', 1)">+</button>
+              <button class="btn-red" style="width:35px; padding:4px;" onclick="ubahStokCepat('${kode}', -1)">-</button>
+            </td>
+          </tr>`;
+      }
+    }
+
+    function tambahKeKeranjang(kode) {
+      kode = kode.trim();
+      document.getElementById('scanKasirInput').value = '';
+      if (!produkDB[kode]) {
+        alert("Barcode belum terdaftar! Silakan tambahkan di menu Stok.");
+        return;
+      }
+      const existing = keranjang.find(i => i.kode === kode);
+      if (existing) {
+        existing.qty += 1;
+      } else {
+        keranjang.push({ kode, nama: produkDB[kode].nama, harga: produkDB[kode].harga, qty: 1 });
+      }
+      renderKeranjang();
+    }
+
+    function renderKeranjang() {
+      const tbody = document.getElementById('tabelKeranjang');
+      tbody.innerHTML = '';
+      let total = 0;
+      keranjang.forEach((item, index) => {
+        const sub = item.harga * item.qty;
+        total += sub;
+        tbody.innerHTML += `
+          <tr>
+            <td>${item.nama}</td>
+            <td>${item.qty}</td>
+            <td>Rp ${sub.toLocaleString()}</td>
+            <td><button class="btn-red" style="padding:4px;" onclick="hapusItem(${index})">X</button></td>
+          </tr>`;
+      });
+      document.getElementById('totalBelanja').innerText = "Total: Rp " + total.toLocaleString();
+      hitungKembalian();
+    }
+
+    function hapusItem(index) {
+      keranjang.splice(index, 1);
+      renderKeranjang();
+    }
+
+    function hitungKembalian() {
+      const total = keranjang.reduce((sum, i) => sum + (i.harga * i.qty), 0);
+      const bayar = parseInt(document.getElementById('uangBayar').value) || 0;
+      const kembali = bayar - total;
+      document.getElementById('textKembalian').innerText = "Kembalian: Rp " + (kembali >= 0 ? kembali.toLocaleString() : 0);
+    }
+
+    async function selesaiTransaksi(cetakStruk) {
+      if (keranjang.length === 0) return alert("Keranjang masih kosong!");
+      const total = keranjang.reduce((sum, i) => sum + (i.harga * i.qty), 0);
+      const bayar = parseInt(document.getElementById('uangBayar').value) || total;
+
+      keranjang.forEach(item => {
+        if (produkDB[item.kode]) {
+          produkDB[item.kode].stok -= item.qty;
+          if (produkDB[item.kode].stok < 0) produkDB[item.kode].stok = 0;
+        }
+      });
+      localStorage.setItem('sembako_db', JSON.stringify(produkDB));
+
+      if (cetakStruk) {
+        await printBluetooth(keranjang, total, bayar);
+      }
+
+      keranjang = [];
+      document.getElementById('uangBayar').value = '';
+      renderKeranjang();
+      alert("Transaksi selesai & stok otomatis berkurang!");
+    }
+
+    async function printBluetooth(items, total, bayar) {
+      try {
+        if (!bluetoothDevice) {
+          bluetoothDevice = await navigator.bluetooth.requestDevice({
+            acceptAllDevices: true,
+            optionalServices: ['000018f0-0000-1000-8000-00805f9b34fb']
+          });
+        }
+        const server = await bluetoothDevice.gatt.connect();
+        const service = await server.getPrimaryService('000018f0-0000-1000-8000-00805f9b34fb');
+        const characteristic = await service.getCharacteristic('00002af1-0000-1000-8000-00805f9b34fb');
+
+        let struk = "\x1B\x40";
+        struk += "      TOKO SEMBAKO\n";
+        struk += "--------------------------------\n";
+        items.forEach(i => {
+          struk += `${i.nama}\n${i.qty} x ${i.harga} = Rp ${i.qty * i.harga}\n`;
+        });
+        struk += "--------------------------------\n";
+        struk += `TOTAL   : Rp ${total}\n`;
+        struk += `TUNAI   : Rp ${bayar}\n`;
+        struk += `KEMBALI : Rp ${bayar - total}\n`;
+        struk += "--------------------------------\n";
+        struk += "   Terima Kasih Telah Belanja\n\n\n";
+
+        const encoder = new TextEncoder();
+        const data = encoder.encode(struk);
+        for (let i = 0; i < data.length; i += 100) {
+          await characteristic.writeValue(data.slice(i, i + 100));
+        }
+      } catch (error) {
+        alert("Gagal print Bluetooth: " + error + "\nPastikan Bluetooth & Lokasi HP aktif.");
+      }
+    }
+  </script>
+</body>
+</html>
